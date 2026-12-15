@@ -5,9 +5,89 @@ const num=v=>{v=String(v).replace(/[^\d.,]/g,'');if(v.includes(','))v=v.replace(
 const iso=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
 const esc=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const ym=()=>iso(new Date()).slice(0,7),soma=l=>l.reduce((a,x)=>a+x.v,0);
+
+// --- Configuração Supabase ---
+const SB_URL='https://kscyuhjkospbhzttqpdw.supabase.co';
+const SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtzY3l1aGprb3NwYmh6dHRxcGR3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczNDA2NzgsImV4cCI6MjExMjkxNjY3OH0.2G2XVZ4tCgGoDHfD38KDGncaV7PqGrX_0lIdFzRCodI';
+let sb=null,usr=null,syncTimer=null,syncStatus='',loginMode=false,pulling=false;
+if(window.supabase){
+  try{sb=window.supabase.createClient(SB_URL,SB_KEY)}catch(e){console.error(e)}
+}
+
 let S=null;try{S=JSON.parse(localStorage.getItem(K))}catch(e){}
 let aba='hoje',form='',tipo='s',cat='Comida';
-const salvar=()=>{try{localStorage.setItem(K,JSON.stringify(S))}catch(e){alert('Não foi possível salvar.')}};
+
+const setSyncStatus=msg=>{
+  syncStatus=msg;
+  const el=$('#sync-status');
+  if(el)el.textContent=msg;
+};
+
+// --- Sincronização Local-First + Supabase ---
+const salvarLocal=()=>{try{localStorage.setItem(K,JSON.stringify(S))}catch(e){alert('Não foi possível salvar.')}};
+const salvar=()=>{salvarLocal();syncToCloud()};
+
+async function pushToCloud(){
+  if(!sb||!usr||!S)return;
+  try{
+    setSyncStatus('Sincronizando...');
+    const{error}=await sb.from('user_data').upsert({
+      user_id:usr.id,
+      data:S,
+      updated_at:new Date().toISOString()
+    });
+    setSyncStatus(error?'Erro na sincronização':'Sincronizado na nuvem');
+  }catch(e){
+    setSyncStatus('Sem conexão (salvo no aparelho)');
+  }
+}
+
+function syncToCloud(){
+  if(!sb||!usr||!S)return;
+  clearTimeout(syncTimer);
+  syncTimer=setTimeout(pushToCloud,2500);
+}
+
+async function pullFromCloud(){
+  if(!sb||!usr||pulling)return;
+  pulling=true;
+  try{
+    setSyncStatus('Carregando dados da nuvem...');
+    const{data,error}=await sb.from('user_data').select('data').eq('user_id',usr.id).maybeSingle();
+    if(error){
+      setSyncStatus('Modo local (nuvem indisponível)');
+    }else if(data&&data.data&&Object.keys(data.data).length>0){
+      S=migrar(data.data);
+      salvarLocal();
+      loginMode=false;
+      setSyncStatus('Dados atualizados da nuvem');
+      tela();
+    }else if(S){
+      await pushToCloud();
+    }else{
+      setSyncStatus('Pronto para começar');
+    }
+  }catch(e){
+    setSyncStatus('Modo local (sem internet)');
+  }finally{
+    pulling=false;
+  }
+}
+
+async function initAuth(){
+  if(!sb)return;
+  try{
+    const{data:{session}}=await sb.auth.getSession();
+    usr=session?session.user:null;
+    if(usr){await pullFromCloud();tela()}
+    sb.auth.onAuthStateChange(async(evt,session)=>{
+      usr=session?session.user:null;
+      if(evt==='SIGNED_IN'&&usr){await pullFromCloud();tela()}
+      else if(evt==='SIGNED_OUT'){usr=null;setSyncStatus('');tela()}
+    });
+  }catch(e){console.error(e)}
+}
+
 function migrar(o){if(!o||o.lanc)return o;try{localStorage.setItem(K+'_antigo',JSON.stringify(o))}catch(e){}
  return{c:{renda:o.c.renda,meta:o.c.meta,inicio:o.c.inicio,desde:ym()},contas:o.c.ess?[{n:'Contas essenciais',v:o.c.ess,dia:o.c.pag||5,pagas:{}}]:[],antes:(o.real||[]).reduce((a,v)=>a+(v||0),0),prev:o.prev||[],lanc:(o.gastos||[]).map(g=>({d:g.d,v:g.v,t:'s',cat:'Outros',desc:g.cat||''}))}}
 S=migrar(S);
@@ -31,32 +111,99 @@ function extrato(){const l=doMes(ym()).sort((a,b)=>b.d.localeCompare(a.d));
  return`<h1>Extrato</h1>`+card('Este mês',l.map(x=>linha(`${esc(x.desc||x.cat)} <small>${esc(x.cat)} · ${x.d.slice(8)}/${x.d.slice(5,7)}</small>`,`<b class="${x.t=='e'?'verde':''}">${x.t=='e'?'+':'−'} ${R(x.v)}</b> <button class="ico" data-a="del" data-i="${S.lanc.indexOf(x)}" aria-label="Apagar">✕</button>`)).join('')||'<small>Toque no + para anotar.</small>')}
 function meta(){const g=guardado('9999'),p=Math.min(100,g/S.c.meta*100||0),prox=ym()<'2027-01'?'2027-'+String(S.c.inicio+1).padStart(2,'0'):ym();
  return`<h1>Sua meta</h1>`+card('',`<small>Guardado</small><div class="n">${R(g)}</div><div class="barra"><i style="width:${p}%"></i></div><small>${Math.round(p)}% de ${R(S.c.meta)}</small><p>${g>=S.c.meta?'Meta alcançada!':`Guarde <b>${R(aporte(prox))}</b> por mês. Se um mês falhar, o valor se ajusta sozinho.`}</p><button class="cta" data-a="guardar">Guardar dinheiro</button>`)}
-const campo=(id,t,v='',tp='decimal')=>`<label>${t}<input id="${id}" inputmode="${tp}" value="${v}"></label>`;
-function ajustes(){return`<h1>Ajustes</h1>`+card('Base',campo('renda','Salário esperado por mês',S.c.renda)+campo('mt','Meta para 2027',S.c.meta)+'<button class="cta" data-a="base">Salvar</button>')+
- card('Contas fixas',S.contas.map((x,i)=>linha(`${esc(x.n)} <small>dia ${x.dia}</small>`,`${R(x.v)} <button class="ico" data-a="delc" data-i="${i}" aria-label="Remover">✕</button>`)).join('')+campo('cn','Nome','','text')+campo('cv','Valor')+campo('cd','Dia do vencimento','','numeric')+'<button class="cta" data-a="addc">Adicionar conta</button>')+
- card('Backup','<button data-a="exp">Exportar</button><label>Importar<input type="file" id="imp" accept=".json"></label><button data-a="reset">Apagar tudo</button>')}
-const inicio=()=>`<h1>Vamos montar seu mês</h1>`+card('',campo('renda','Quanto você recebe por mês?')+campo('ess','Soma das contas fixas (depois dá para detalhar)')+campo('ja','Quanto já gastou neste mês, fora as contas?')+campo('mt','Quanto quer guardar em 2027?','6000')+'<button class="cta" data-a="comecar">Começar</button>');
+const campo=(id,t,v='',tp='decimal',placeholder='')=>`<label>${t}<input id="${id}" inputmode="${tp}" type="${tp==='password'?'password':tp==='email'?'email':'text'}" value="${esc(v)}" placeholder="${esc(placeholder)}"></label>`;
+
+const authForm=(isRestore=false)=>
+  `<small>${isRestore?'Entre com sua conta para restaurar seus dados da nuvem.':'Crie uma conta para salvar seus dados na nuvem automaticamente.'}</small>`+
+  campo('semail','E-mail','','email','seu@email.com')+
+  campo('spass','Senha','','password','••••••••')+
+  `<p><small id="sync-status">${esc(syncStatus)}</small></p>`+
+  `<button class="cta" data-a="login">Entrar</button>`+
+  (isRestore?'<button class="cta sec" data-a="voltarInicio" style="margin-top:8px">Voltar</button>':'<button class="cta sec" data-a="signup" style="margin-top:8px">Criar Conta Grátis</button>');
+
+function ajustes(){
+  const nuvemHtml=usr
+    ?`<p><small>Conectado como:</small><br><b>${esc(usr.email)}</b></p><p><small id="sync-status">${esc(syncStatus||'Sincronizado automaticamente')}</small></p><button data-a="syncnow">Sincronizar Agora</button> <button class="sec" data-a="logout">Sair da Conta</button>`
+    :authForm(false);
+
+  return`<h1>Ajustes</h1>`+
+   card('Nuvem & Backup',nuvemHtml)+
+   card('Base',campo('renda','Salário esperado por mês',S.c.renda)+campo('mt','Meta para 2027',S.c.meta)+'<button class="cta" data-a="base">Salvar</button>')+
+   card('Contas fixas',S.contas.map((x,i)=>linha(`${esc(x.n)} <small>dia ${x.dia}</small>`,`${R(x.v)} <button class="ico" data-a="delc" data-i="${i}" aria-label="Remover">✕</button>`)).join('')+campo('cn','Nome','','text')+campo('cv','Valor')+campo('cd','Dia do vencimento','','numeric')+'<button class="cta" data-a="addc">Adicionar conta</button>')+
+   card('Backup Local','<button data-a="exp">Exportar JSON</button> <label>Importar JSON<input type="file" id="imp" accept=".json"></label> <button data-a="reset">Apagar tudo</button>');
+}
+
+const inicio=()=>loginMode
+  ?`<h1>Entrar na conta</h1>`+card('',authForm(true))
+  :`<h1>Vamos montar seu mês</h1>`+card('',campo('renda','Quanto você recebe por mês?')+campo('ess','Soma das contas fixas (depois dá para detalhar)')+campo('ja','Quanto já gastou neste mês, fora as contas?')+campo('mt','Quanto quer guardar em 2027?','6000')+'<button class="cta" data-a="comecar">Começar</button><button class="cta sec" data-a="irLogin" style="margin-top:8px">Já tenho conta (restaurar dados)</button>');
+
 const folha=()=>`<div class="fundo"><div class="card folha"><div class="chips"><button data-tp="s" class="${tipo=='s'?'on':''}">Saída</button><button data-tp="e" class="${tipo=='e'?'on':''}">Entrada</button></div><div class="campo"><span>R$</span><input id="v" inputmode="decimal" placeholder="0,00" aria-label="Valor"></div><div class="chips">${CAT[tipo].map(x=>`<button data-cat="${x}" class="${x==cat?'on':''}">${x}</button>`).join('')}</div><input id="desc" placeholder="Descrição (opcional)"><button class="cta" data-a="gravar">Salvar</button><button class="cta sec" data-a="fechar">Cancelar</button></div></div>`;
 function tela(){$('#dias').innerHTML='';
  $('#abas').innerHTML=S?[['hoje','Hoje'],['extrato','Extrato'],['+','+'],['meta','Meta'],['ajustes','Ajustes']].map(([a,t])=>`<button data-aba="${a}" class="${a=='+'?'mais':a==aba?'on':''}" ${a=='+'?'aria-label="Anotar"':''}>${t}</button>`).join(''):'';
  $('#app').innerHTML=S?{hoje,extrato,meta,ajustes}[aba]()+(form?folha():''):inicio()}
 const abrir=(t,c)=>{tipo=t;cat=c;form=1;tela();$('#v').focus()};
-document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const{a,i,aba:ir,tp}=b.dataset;
- if(ir=='+')return abrir('s','Comida');if(ir){aba=ir;form='';scrollTo(0,0)}
- if(tp||b.dataset.cat){const v=$('#v').value,d=$('#desc').value;if(tp){tipo=tp;cat=CAT[tp][0]}else cat=b.dataset.cat;tela();$('#v').value=v;$('#desc').value=d;return}
- if(a=='guardar')return abrir('s','Meta');if(a=='fechar')form='';
- if(a=='gravar'){const v=num($('#v').value);if(!v)return;S.lanc.push({d:iso(new Date()),v,t:tipo,cat,desc:$('#desc').value.trim()});form='';salvar()}
- if(a=='comecar'){const renda=num($('#renda').value),ess=num($('#ess').value),ja=num($('#ja').value);if(!renda)return alert('Informe quanto você recebe.');
-  S={c:{renda,meta:num($('#mt').value),inicio:0,desde:ym()},contas:ess?[{n:'Contas fixas',v:ess,dia:5,pagas:{}}]:[],antes:0,prev:[],lanc:ja?[{d:ym()+'-01',v:ja,t:'s',cat:'Outros',desc:'Gastos antes do app'}]:[]};salvar()}
- if(a=='pagar'){const x=S.contas[i],m=ym();x.pagas[m]=true;S.lanc.push({d:iso(new Date()),v:x.v,t:'s',cat:'Conta',desc:x.n,conta:{i:+i,m,n:x.n}});salvar()}
- if(a=='del'){const[l]=S.lanc.splice(i,1);if(l.conta){const x=S.contas.find(y=>y.n==l.conta.n);if(x)delete x.pagas[l.conta.m]}salvar()}
- if(a=='base'){S.c.renda=num($('#renda').value);S.c.meta=num($('#mt').value);salvar();alert('Salvo.')}
- if(a=='addc'){const n=$('#cn').value.trim(),v=num($('#cv').value),dia=num($('#cd').value);if(!n||!v||dia<1||dia>31)return alert('Preencha nome, valor e dia (1 a 31).');S.contas.push({n,v,dia,pagas:{}});salvar()}
- if(a=='delc'){if(!confirm('Remover esta conta?'))return;S.contas.splice(i,1);salvar()}
- if(a=='exp'){const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));l.download='rota2028-backup.json';l.click()}
- if(a=='reset'){if(!confirm('Apagar todos os dados?'))return;localStorage.removeItem(K);S=null;aba='hoje'}
- tela()});
+
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;const{a,i,aba:ir,tp}=b.dataset;
+  if(ir=='+')return abrir('s','Comida');if(ir){aba=ir;form='';scrollTo(0,0)}
+  if(tp||b.dataset.cat){const v=$('#v').value,d=$('#desc').value;if(tp){tipo=tp;cat=CAT[tp][0]}else cat=b.dataset.cat;tela();$('#v').value=v;$('#desc').value=d;return}
+  if(a=='guardar')return abrir('s','Meta');if(a=='fechar')form='';
+  if(a=='irLogin'){loginMode=true;tela();return}
+  if(a=='voltarInicio'){loginMode=false;tela();return}
+  if(a=='gravar'){const v=num($('#v').value);if(!v)return;S.lanc.push({d:iso(new Date()),v,t:tipo,cat,desc:$('#desc').value.trim()});form='';salvar()}
+  if(a=='comecar'){const renda=num($('#renda').value),ess=num($('#ess').value),ja=num($('#ja').value);if(!renda)return alert('Informe quanto você recebe.');
+   S={c:{renda,meta:num($('#mt').value),inicio:0,desde:ym()},contas:ess?[{n:'Contas fixas',v:ess,dia:5,pagas:{}}]:[],antes:0,prev:[],lanc:ja?[{d:ym()+'-01',v:ja,t:'s',cat:'Outros',desc:'Gastos antes do app'}]:[]};salvar()}
+  if(a=='pagar'){const x=S.contas[i],m=ym();x.pagas[m]=true;S.lanc.push({d:iso(new Date()),v:x.v,t:'s',cat:'Conta',desc:x.n,conta:{i:+i,m,n:x.n}});salvar()}
+  if(a=='del'){const[l]=S.lanc.splice(i,1);if(l.conta){const x=S.contas.find(y=>y.n==l.conta.n);if(x)delete x.pagas[l.conta.m]}salvar()}
+  if(a=='base'){S.c.renda=num($('#renda').value);S.c.meta=num($('#mt').value);salvar();alert('Salvo.')}
+  if(a=='addc'){const n=$('#cn').value.trim(),v=num($('#cv').value),dia=num($('#cd').value);if(!n||!v||dia<1||dia>31)return alert('Preencha nome, valor e dia (1 a 31).');S.contas.push({n,v,dia,pagas:{}});salvar()}
+  if(a=='delc'){if(!confirm('Remover esta conta?'))return;S.contas.splice(i,1);salvar()}
+  if(a=='exp'){const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));l.download='rota2028-backup.json';l.click()}
+  if(a=='reset'){if(!confirm('Apagar todos os dados?'))return;localStorage.removeItem(K);S=null;aba='hoje';loginMode=false}
+
+  // --- Handlers do Supabase ---
+  if(a=='login'){
+    if(!sb)return alert('Sem conexão com o servidor. Tente novamente online.');
+    const email=$('#semail')?.value?.trim(),password=$('#spass')?.value;
+    if(!email||!password)return alert('Digite e-mail e senha.');
+    setSyncStatus('Entrando...');
+    const{data,error}=await sb.auth.signInWithPassword({email,password});
+    if(error){alert('Erro ao entrar: '+error.message);setSyncStatus('')}
+    else{usr=data.user;loginMode=false;await pullFromCloud()}
+  }
+  if(a=='signup'){
+    if(!sb)return alert('Sem conexão com o servidor. Tente novamente online.');
+    const email=$('#semail')?.value?.trim(),password=$('#spass')?.value;
+    if(!email||!password)return alert('Digite e-mail e senha.');
+    if(password.length<6)return alert('A senha deve ter pelo menos 6 caracteres.');
+    setSyncStatus('Criando conta...');
+    const{data,error}=await sb.auth.signUp({email,password});
+    if(error){alert('Erro ao criar conta: '+error.message);setSyncStatus('')}
+    else if(data.session){
+      usr=data.user;
+      await pushToCloud();
+      alert('Conta criada e sincronizada na nuvem!');
+    }else{
+      setSyncStatus('Confirme seu e-mail para ativar a nuvem.');
+      alert('Conta criada! Verifique sua caixa de entrada para confirmar o e-mail.');
+    }
+  }
+  if(a=='logout'){
+    if(sb)await sb.auth.signOut();
+    usr=null;setSyncStatus('');alert('Você saiu da conta.');
+  }
+  if(a=='syncnow'){
+    if(!sb)return alert('Sem conexão com o servidor.');
+    await pushToCloud();
+    return;
+  }
+
+  tela();
+});
+
 document.addEventListener('change',e=>{const x=e.target;if(x.id=='imp'&&x.files[0])x.files[0].text().then(t=>{try{const o=migrar(JSON.parse(t)),n=Number.isFinite;
  if(!o.lanc.every(l=>n(l.v)&&/^\d{4}-\d\d-\d\d$/.test(l.d))||!o.contas.every(c=>n(c.v)&&n(c.dia)&&c.pagas)||!n(o.c.renda)||!n(o.c.meta)||!n(o.c.inicio)||!/^\d{4}-\d\d$/.test(o.c.desde))throw 0;S=o;salvar();tela()}catch(e){alert('Backup inválido.')}})});
 document.head.insertAdjacentHTML('beforeend',`<style>.verde{color:#047857}.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.on{background:#111428!important;color:#fff!important}#abas{align-items:center}#abas .mais{flex:0 0 56px;height:56px;border-radius:50%;background:#10B981;color:#052e1f;font-size:30px;justify-content:center}.fundo{position:fixed;inset:0;background:#0008;z-index:9;display:flex;align-items:flex-end;justify-content:center}.folha{width:100%;max-width:448px;max-height:90vh;overflow:auto}.sec{background:#eeede9;color:#111428}</style>`);
-if(S)salvar();tela();if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
+if(S)salvarLocal();tela();
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
+initAuth();
