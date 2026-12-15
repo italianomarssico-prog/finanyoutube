@@ -5,6 +5,7 @@ h1,h2,.n{font-family:'Bricolage Grotesque',Inter,sans-serif;letter-spacing:-.02e
 h1{font-size:34px;line-height:1.1;margin:0 0 8px}
 h2{font-size:20px;margin:0 0 14px}
 small{color:#5f6272;font-size:13px}
+label{display:block;margin-top:8px}
 button,input,select{font:inherit;color:inherit;min-height:46px;border:0;border-radius:999px}
 button{cursor:pointer;font-weight:600;background:#eeede9;padding:8px 14px;transition:transform .1s ease}
 button:active{transform:scale(.98)}
